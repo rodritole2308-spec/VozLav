@@ -8,11 +8,16 @@ on:
       - master
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -37,11 +42,23 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Upload APK to repository
+      - name: Prepare download page
         if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
+        run: |
+          mkdir -p site
+          cp app/build/outputs/apk/debug/app-debug.apk site/VozLab.apk
+
+      - name: Configure GitHub Pages
+        if: github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@v5
+
+      - name: Upload website and APK
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
         with:
-          tag_name: vozlab-latest
-          name: VozLab APK latest
-          generate_release_notes: false
-          files: app/build/outputs/apk/debug/app-debug.apk
+          path: site
+
+      - name: Deploy website
+        if: github.ref == 'refs/heads/main'
+        id: deployment
+        uses: actions/deploy-pages@v4
