@@ -1,8 +1,379 @@
-build.gradle.kts
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "VozLab"
+include(":app")
+
+
+
+VOZLAB - PROYECTO ANDROID KOTLIN CON COMPILACIÓN EN LA NUBE
+
+IMPORTANTE:
+Este ZIP contiene el proyecto fuente y un flujo de GitHub Actions para compilar
+el APK en servidores de GitHub. El APK todavía no está incluido: se genera al
+ejecutar el flujo correctamente.
+
+PASOS DESDE EL MOTOROLA:
+1. Necesitás una cuenta de GitHub. Si no tenés, creala en https://github.com
+2. En GitHub, creá un repositorio nuevo llamado VozLab (puede ser privado).
+3. Extraé este ZIP con el administrador de archivos del teléfono.
+4. Subí el contenido extraído al repositorio, conservando las carpetas,
+   especialmente .github/workflows/build-apk.yml.
+5. Abrí la pestaña Actions del repositorio.
+6. Elegí "Crear APK de VozLab" y tocá "Run workflow".
+7. Cuando termine correctamente, abrí esa ejecución y descargá el artefacto
+   "VozLab-APK".
+8. Extraé el ZIP descargado y tocá app-debug.apk para instalarlo.
+
+Si GitHub informa un error, abrí la ejecución y compartí el texto del error
+para corregir el proyecto.
+
+REQUISITOS:
+- Cuenta GitHub.
+- Conexión a Internet.
+- Navegador y administrador de archivos en Android.
+- El proyecto requiere Android SDK 35 y Java 17, que instala el flujo de nube.
+
+FUNCIONES DE ESTA PRIMERA VERSIÓN:
+- Grabación nativa con permiso de micrófono.
+- Importar audio.
+- Reproducir la última grabación o el audio importado.
+- Guardar grabaciones en Música/VozLab.
+
+NO INCLUIDO AÚN:
+- Auto-Tune profesional.
+- Clonación de voz.
+- Covers generados con IA.
+- Generación musical con IA.
+
+No compartas contraseñas ni tokens de GitHub en el chat.
+
+
+
 plugins {
     id("com.android.application") version "8.7.3" apply false
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
 }
 
+
+
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <application
+        android:allowBackup="true"
+        android:label="VozLab"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:supportsRtl="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+package com.vozlab.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private var recorder: MediaRecorder? = null
+    private var player: MediaPlayer? = null
+    private var recordingFile: File? = null
+    private var selectedUri: Uri? = null
+    private var isRecording = false
+    private lateinit var status: TextView
+    private lateinit var recordButton: Button
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) startRecording()
+            else status.text = "Permiso denegado. Activá el micrófono en Ajustes > Aplicaciones > VozLab > Permisos."
+        }
+
+    private val audioPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                selectedUri = uri
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                status.text = "Audio seleccionado. Ya podés reproducirlo."
+            }
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        buildScreen()
+        status.text = "Listo. Permití el micrófono para comenzar."
+    }
+
+    private fun buildScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 36, 28, 28)
+            setBackgroundColor(0xFF10101A.toInt())
+        }
+        val scroll = ScrollView(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val title = TextView(this).apply {
+            text = "VozLab"
+            textSize = 32f
+            setTextColor(0xFFFFFFFF.toInt())
+            gravity = Gravity.CENTER
+        }
+        val subtitle = TextView(this).apply {
+            text = "Tu pequeño estudio de grabación"
+            textSize = 15f
+            setTextColor(0xFFBDB5D6.toInt())
+            gravity = Gravity.CENTER
+        }
+        status = TextView(this).apply {
+            textSize = 14f
+            setTextColor(0xFFE5DFFF.toInt())
+            setPadding(12, 24, 12, 24)
+            gravity = Gravity.CENTER
+        }
+        recordButton = makeButton("●  Grabar voz") { onRecordPressed() }
+        val stop = makeButton("■  Detener grabación") { stopRecording() }
+        val play = makeButton("▶  Reproducir audio") { playAudio() }
+        val import = makeButton("＋  Importar canción o audio") {
+            audioPicker.launch(arrayOf("audio/*"))
+        }
+        val save = makeButton("↓  Guardar grabación en Música") { exportRecording() }
+        val share = makeButton("Compartir grabación") { shareRecording() }
+        val note = TextView(this).apply {
+            text = "Esta primera versión permite grabar con el micrófono del teléfono, importar y reproducir audios, y guardar o compartir tus grabaciones. La clonación de voz, los covers con IA y el Auto-Tune avanzado necesitan motores de audio/IA adicionales."
+            textSize = 13f
+            setTextColor(0xFFAAA5B8.toInt())
+            setPadding(8, 28, 8, 8)
+        }
+        content.addView(title, lp())
+        content.addView(subtitle, lp())
+        content.addView(status, lp())
+        listOf(recordButton, stop, play, import, save, share).forEach { content.addView(it, lp()) }
+        content.addView(note, lp())
+        scroll.addView(content)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+    }
+
+    private fun lp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = 14
+    }
+
+    private fun makeButton(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        textSize = 15f
+        setOnClickListener { action() }
+    }
+
+    private fun onRecordPressed() {
+        if (isRecording) {
+            stopRecording()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startRecording()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun startRecording() {
+        if (isRecording) return
+        try {
+            val dir = getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir
+            if (!dir.exists()) dir.mkdirs()
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            recordingFile = File(dir, "VozLab_$stamp.m4a")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(128000)
+            r.setAudioSamplingRate(44100)
+            r.setOutputFile(recordingFile!!.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            isRecording = true
+            recordButton.text = "■  Detener grabación"
+            status.text = "Grabando… Hablá cerca del micrófono."
+        } catch (e: Exception) {
+            releaseRecorder()
+            status.text = "No se pudo iniciar la grabación: ${e.localizedMessage ?: "error del micrófono"}"
+        }
+    }
+
+    private fun stopRecording() {
+        if (!isRecording) {
+            status.text = "No hay ninguna grabación en curso."
+            return
+        }
+        try {
+            recorder?.stop()
+            status.text = "Grabación terminada. Podés reproducirla o guardarla en Música."
+        } catch (_: Exception) {
+            status.text = "La grabación fue demasiado corta o falló. Probá grabar unos segundos más."
+            recordingFile?.delete()
+            recordingFile = null
+        } finally {
+            releaseRecorder()
+            isRecording = false
+            recordButton.text = "●  Grabar voz"
+        }
+    }
+
+    private fun releaseRecorder() {
+        try { recorder?.reset() } catch (_: Exception) {}
+        try { recorder?.release() } catch (_: Exception) {}
+        recorder = null
+    }
+
+    private fun playAudio() {
+        try {
+            player?.release()
+            player = MediaPlayer()
+            val file = recordingFile
+            if (file != null && file.exists()) {
+                player!!.setDataSource(file.absolutePath)
+            } else if (selectedUri != null) {
+                player!!.setDataSource(this, selectedUri!!)
+            } else {
+                status.text = "Primero grabá o importá un audio."
+                player?.release()
+                player = null
+                return
+            }
+            player!!.setOnPreparedListener {
+                it.start()
+                status.text = "Reproduciendo audio…"
+            }
+            player!!.setOnCompletionListener { status.text = "Reproducción finalizada." }
+            player!!.setOnErrorListener { _, what, extra ->
+                status.text = "No se pudo reproducir el audio (código $what/$extra)."
+                true
+            }
+            player!!.prepareAsync()
+        } catch (e: Exception) {
+            status.text = "Error al reproducir: ${e.localizedMessage}"
+        }
+    }
+
+    private fun exportRecording() {
+        val file = recordingFile
+        if (file == null || !file.exists()) {
+            status.text = "Todavía no hay una grabación para guardar."
+            return
+        }
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/VozLab")
+            }
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("No se pudo crear el archivo")
+            contentResolver.openOutputStream(uri).use { out ->
+                FileInputStream(file).use { input -> input.copyTo(out!!) }
+            }
+            status.text = "Guardado en Música/VozLab."
+        } catch (e: Exception) {
+            status.text = "No se pudo guardar: ${e.localizedMessage}"
+        }
+    }
+
+    private fun shareRecording() {
+        status.text = "Usá «Guardar grabación en Música» para acceder al archivo desde otras aplicaciones."
+    }
+
+    override fun onDestroy() {
+        if (isRecording) {
+            try { recorder?.stop() } catch (_: Exception) {}
+        }
+        releaseRecorder()
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        super.onDestroy()
+    }
+}
+name: Build VozLab APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Grant execute permission to Gradle wrapper
+        run: chmod +x ./gradlew
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VozLab-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
 
